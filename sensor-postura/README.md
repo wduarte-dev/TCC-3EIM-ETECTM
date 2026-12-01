@@ -74,7 +74,7 @@ são guardados; a decisão do serviço não usa.
    sem fonte; `0` volta à saída instantânea.
 5. **Enquadramento (quais pontos a câmera vê):** na contagem da calibração o MoveNet já roda,
    e o status (`pontos_visiveis`) diz se a orelha, o ombro do lado dela e o outro ombro estão
-   visíveis (confiança > 0,4). O display mostra isso como 3 pontos (cheio/vazado), e o
+   visíveis (confiança > 0,3). O display mostra isso como 3 pontos (cheio/vazado), e o
    `postura status` mostra `● orelha ○ outro ombro`... Se a calibração falhar, a mensagem diz
    **qual ponto mais faltou** (ex.: `outro ombro fora da imagem (40 de 50 quadros)`). A baseline
    já não usava quadros sem os 3 pontos; continua falhando com menos de 5 quadros válidos.

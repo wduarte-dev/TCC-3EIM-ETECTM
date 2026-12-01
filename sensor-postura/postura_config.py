@@ -49,7 +49,7 @@ LARGURA, ALTURA = 640, 480
 #   - Razão a/b: queda > 15,00%           (encurtamento aparente do pescoço; só queda)
 #   - Razão c/b: alta > 10,24%            (aproximação do rosto / projeção da cabeça; só alta)
 #   - Nariz n:   n0 - n > 0,138 (13,80% b) (queda vertical do nariz; cabeça baixa)
-LIMIAR_CONFIANCA = 0.4        # Confiança mínima dos keypoints para considerar válidos
+LIMIAR_CONFIANCA = 0.3        # Confiança mínima dos keypoints (padrão MoveNet; era 0.4 no estudo n=35)
 LIMIAR_DESVIO_ANGULO = 4.23   # Graus de desvio lateral tolerados em relação à baseline
 LIMIAR_QUEDA_RAZAO = 0.15     # Queda relativa tolerada na razão a/b (0.15 = 15,00%)
 LIMIAR_ALTA_CB = 0.1024       # Alta relativa tolerada na razão c/b (0.1024 = 10,24%)
