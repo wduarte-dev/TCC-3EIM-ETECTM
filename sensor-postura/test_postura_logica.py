@@ -416,6 +416,71 @@ class TesteQuatroMedidas(unittest.TestCase):
         self.assertIsNone(pl.media_amostras([0.5] * 4))
         self.assertAlmostEqual(pl.media_amostras([0.4, 0.5, 0.6, 0.5, 0.5]), 0.5)
 
+    def test_edge_baseline_cb_zero_nao_divide_por_zero(self):
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.0, baseline_nariz=0.5)
+        r = av.avaliar(RETO, razao_cb=0.5, altura_nariz=0.5)
+        self.assertEqual(r.status, pl.CORRETA)
+        self.assertIsNone(r.alta_cb)
+
+    def test_edge_baseline_nariz_zero_ou_negativo_funciona(self):
+        # Câmera muito abaixo: nariz já começa abaixo da linha dos ombros (n0 = -0.1)
+        av = pl.AvaliadorPostura(*BASE, baseline_nariz=-0.10, historico=1)
+        r_ok = av.avaliar(RETO, altura_nariz=-0.20)   # queda = 0.10 <= 0.138
+        self.assertEqual(r_ok.status, pl.CORRETA)
+        self.assertAlmostEqual(r_ok.queda_nariz, 0.10)
+        r_ruim = av.avaliar(RETO, altura_nariz=-0.25) # queda = 0.15 > 0.138
+        self.assertEqual(r_ruim.status, pl.ATENCAO)
+        self.assertAlmostEqual(r_ruim.queda_nariz, 0.15)
+
+    def test_edge_orelhas_coincidentes_cb_zero_nao_dispara(self):
+        cb = pl.calcular_razao_cb(200, 120, 200, 120, 300, 200, 100, 200)
+        self.assertEqual(cb, 0.0)
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, historico=1)
+        r = av.avaliar(RETO, razao_cb=cb)
+        self.assertEqual(r.status, pl.CORRETA)
+        self.assertAlmostEqual(r.alta_cb, -1.0)
+
+    def test_edge_perda_dos_3_pontos_e_zerar_limpam_buffers_cb_e_nariz(self):
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60, historico=5)
+        for _ in range(5):
+            av.avaliar(RETO, razao_cb=0.80, altura_nariz=0.20)   # ambos bem ruins
+        av.avaliar(None)   # perda dos 3 pontos obrigatórios limpa TODOS os buffers
+        r = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+        self.assertAlmostEqual(r.razao_cb, 0.50)
+        self.assertAlmostEqual(r.altura_nariz, 0.60)
+        self.assertEqual(r.status, pl.CORRETA)
+
+        # zerar() também limpa _cbs e _narizes
+        av.avaliar(RETO, razao_cb=0.90, altura_nariz=0.10)
+        av.zerar()
+        r2 = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+        self.assertAlmostEqual(r2.razao_cb, 0.50)
+        self.assertAlmostEqual(r2.altura_nariz, 0.60)
+
+    def test_edge_t3_e_histerese_saida_com_cb_e_nariz(self):
+        K, S = FRAMES_PARA_ALERTA, QUADROS_PARA_SAIR_ALERTA
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60, historico=1)
+        # Entra em ALERTA só por c/b (+20%), com 2 perdas curtas no meio (T3)
+        for _ in range(K - 1):
+            av.avaliar(RETO, razao_cb=0.60, altura_nariz=0.60)
+        self.assertEqual(av.avaliar(None).status_exibido, pl.ATENCAO)
+        self.assertEqual(av.avaliar(None).status_exibido, pl.ALERTA)   # contador = K+1, medidos = K-1 >= M
+        # Recuperando: S-1 bons ainda fica em ALERTA
+        for _ in range(S - 1):
+            r = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+            self.assertEqual(r.status, pl.CORRETA)
+            self.assertEqual(r.status_exibido, pl.ALERTA)
+        # Nariz cai no meio da janela de saída → reinicia contagem de saída
+        r_nariz = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.40)
+        self.assertEqual(r_nariz.status_exibido, pl.ALERTA)
+        self.assertEqual(av.bons_seguidos, 0)
+        # Agora S quadros bons seguidos saem do ALERTA e zeram tudo
+        for _ in range(S - 1):
+            self.assertEqual(av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60).status_exibido, pl.ALERTA)
+        r_fim = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+        self.assertEqual(r_fim.status_exibido, pl.CORRETA)
+        self.assertEqual((av.contador, av.medidos, av.em_alerta), (0, 0, False))
+
 
 if __name__ == "__main__":
     unittest.main()

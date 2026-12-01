@@ -112,6 +112,20 @@ class TesteEventosDoServico(unittest.TestCase):
                 json.dump({"baseline_angulo": 20.0, "baseline_razao": 0.5, "salvo_em": 200.0}, f)
             self.assertEqual(ps.carregar_baseline_do_mesmo_boot(), (20.0, 0.5, None, None))
 
+    def test_calibracao_parcial_sem_cb_nao_falha(self):
+        # Orelha+ombros e nariz presentes, mas sem segunda orelha (c/b=None)
+        self.m.detector.ultima_razao_cb = None
+        self.m.detector.ultima_altura_nariz = 0.52
+        res = self.calibrar(True)
+        self.assertEqual(res[0], "ok")
+        self.assertEqual(res[1], (5.0, 0.8, None, 0.52))
+        self.assertIsNone(self.m.estado["baseline_cb"])
+        self.assertEqual(self.m.estado["baseline_nariz"], 0.52)
+
+    def test_desembalar_baseline_legada_de_2_valores(self):
+        self.assertEqual(self.m._desembalar_baseline((10.0, 0.6)), (10.0, 0.6, None, None))
+        self.assertEqual(self.m._desembalar_baseline((10.0, 0.6, 0.4, 0.5)), (10.0, 0.6, 0.4, 0.5))
+
     def test_detalhe_sem_fps_fora_da_analise(self):
         self.assertEqual(ps.detalhe_estado("CALIBRANDO", 4.0), "CALIBRANDO")
         self.assertEqual(ps.detalhe_estado("ATENCAO", 0.0), "ATENCAO")
