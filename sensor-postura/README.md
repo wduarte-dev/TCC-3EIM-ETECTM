@@ -9,14 +9,13 @@ pelo comando `postura`.
 | Arquivo | Função |
 |---|---|
 | `postura_servico.py` | O monitor em si: câmera/vídeo → MoveNet → `postura_logica` → status + log |
-| `postura_logica.py` | **Decisão da postura, lógica pura** (ângulo, razão, média móvel, contador): recebe os 3 pontos + a baseline e devolve o estado. Não usa câmera nem OpenCV |
-| `test_postura_logica.py` | Testes com pontos sintéticos + prova de que a decisão é igual à do código antigo |
-| `test_servico_registro.py` | Testes do registro do serviço (eventos, calibração, rotação do CSV) com câmera e detector falsos |
+| `postura_logica.py` | **Decisão da postura, lógica pura** (4 medidas: ângulo, a/b, c/b, nariz + média móvel + contador): recebe os pontos + a baseline e devolve o estado. Não usa câmera nem OpenCV |
+| `test_postura_logica.py` | Testes com pontos sintéticos (4 medidas, contador T3, saída do alerta e prova de equivalência T1) |
+| `test_servico_registro.py` | Testes do registro do serviço (eventos, calibração das 4 medidas, `baseline.json`, rotação do CSV) com câmera e detector falsos |
 | `postura_ctl.py` | O comando `postura` (status, recalibrar, gravar, janela...) |
 | `postura_config.py` | Limiares, tempos e caminhos. **Ajuste os valores aqui.** |
 | `instalar.sh` | Instala o serviço do systemd e o comando `postura` |
 | `movenet_lightning.tflite` | Modelo de detecção de pose |
-| `main-otimizado-rpi3b.py` | Versão anterior (com janela, ENTER pra calibrar). Mantida como referência |
 | `videos/` | Vídeos de teste (não vão pro Git) |
 | `logs/` | Um CSV por dia com todas as medições, **apagado depois de 7 dias** (não vai pro Git) |
 | `fotos/` | Última `postura foto` (não vai pro Git) |
@@ -34,13 +33,24 @@ são guardados; a decisão do serviço não usa.
 2. **`postura recalibrar`** inicia uma contagem de **10 s** pra pessoa se ajeitar e
    depois coleta **5 s** de amostras. A média vira a **baseline**, a referência de
    postura correta daquela pessoa e daquela câmera.
-3. **Duas medidas**, a partir da orelha e dos dois ombros:
-   - **Ângulo θ** entre a reta orelha–ombro e a vertical da imagem → detecta a
-     cabeça tombando pro lado. Alerta se o desvio passar de **12°** em relação à baseline.
-   - **Razão a/b** (distância orelha–ombro ÷ largura dos ombros) → detecta a
-     cabeça caindo pra frente/baixo. Dividir pelos ombros cancela a distância da
-     câmera. Alerta se a razão **cair** mais de **12%** em relação à baseline. Aumentar
-     a razão não gera alerta.
+3. **Quatro medidas** (calibradas no estudo com n = 35 pessoas; substituem os limiares
+   provisórios antigos de 12° / 12%, baseados em 1 pessoa, que pegavam ~49% dos casos).
+   Todas são relativas à baseline individual e combinadas por **OU lógico** em cada quadro:
+   - **Ângulo θ** entre a reta orelha–ombro e a vertical da imagem → detecta inclinação
+     lateral. Alerta se $|\theta - \theta_0| > \mathbf{4{,}23^\circ}$.
+   - **Razão a/b** (distância orelha–ombro ÷ largura dos ombros) → detecta encurtamento
+     aparente do pescoço. Dividir por `b` cancela a distância até a câmera. Alerta se a
+     razão **cair** mais de **15,00%** em relação à baseline (aumentar não gera alerta).
+   - **Razão c/b** (distância orelha–orelha ÷ largura dos ombros; **principal para projeção
+     da cabeça pra frente**) → quando o rosto se aproxima da câmera com os ombros parados,
+     `c` cresce e `b` quase não muda. Alerta se `c/b` **subir** mais de **10,24%** em relação
+     à baseline (`d_cb > 10,24%`).
+   - **Altura relativa do nariz n** = `(y_ombros_medio − y_nariz) ÷ b` → detecta cabeça
+     baixa com alta precisão. Alerta se o nariz **cair** mais de **13,80% de b**
+     (`n0 − n > 0,138`).
+   - Os **3 pontos obrigatórios** continuam sendo orelha + os dois ombros. Se a segunda orelha
+     (para `c/b`) ou o nariz não estiverem visíveis na calibração ou num quadro, a medida
+     ausente é ignorada naquele quadro sem derrubar a detecção.
 4. **Média móvel** de 5 leituras (tira a tremedeira) + **contador**: cada quadro ruim
    soma 1, cada quadro correto desconta 1, e vira ALERTA quando o contador passa de 60
    (`FRAMES_PARA_ALERTA`, 61º quadro; era 15 até 20/11). **Valor provisório:** mirado em
@@ -59,12 +69,12 @@ são guardados; a decisão do serviço não usa.
    definir com os dados do estudo.
    **Saída do ALERTA (20/11):** depois que entra em ALERTA, a tela só volta pra CORRETA com
    `QUADROS_PARA_SAIR_ALERTA` (12) quadros bons **seguidos** (≈ 3 s a 4,1 fps; faixa, depende
-   do fps); quadro ruim ou perda no meio reinicia. Ao sair, o contador zera (fim do episódio,
-   igual à tolerância do `avisa_pi.py`). Nessa janela o CSV grava `status` = CORRETA e
-   `status_exibido` = ALERTA. Valor **provisório**, sem fonte; `0` volta à saída instantânea.
+   do fps); quadro ruim ou perda no meio reinicia. Ao sair, o contador zera (fim do episódio).
+   Nessa janela o CSV grava `status` = CORRETA e `status_exibido` = ALERTA. Valor **provisório**,
+   sem fonte; `0` volta à saída instantânea.
 5. **Enquadramento (quais pontos a câmera vê):** na contagem da calibração o MoveNet já roda,
    e o status (`pontos_visiveis`) diz se a orelha, o ombro do lado dela e o outro ombro estão
-   visíveis (confiança > 0,4). O pomodoro desenha isso no OLED como 3 pontos (cheio/vazado), e o
+   visíveis (confiança > 0,4). O display mostra isso como 3 pontos (cheio/vazado), e o
    `postura status` mostra `● orelha ○ outro ombro`... Se a calibração falhar, a mensagem diz
    **qual ponto mais faltou** (ex.: `outro ombro fora da imagem (40 de 50 quadros)`). A baseline
    já não usava quadros sem os 3 pontos; continua falhando com menos de 5 quadros válidos.
@@ -79,13 +89,10 @@ são guardados; a decisão do serviço não usa.
 python -m unittest -v        # de dentro de sensor-postura/; só precisa do Python
 ```
 
-`test_postura_logica.py` testa ângulo, razão, limiares, média móvel e contador com pontos
-inventados (ex.: orelha girada 30°, pescoço 30% mais curto). O teste
-`TesteIgualAoCodigoAntigo` roda 300 sequências aleatórias de 300 quadros (com quadros sem
-detecção no meio) na lógica nova e numa cópia literal do trecho antigo do serviço e exige
-**resultado idêntico quadro a quadro**: é a prova de que a refatoração não mudou o comportamento.
-Os arquivos antigos `main.py` e `main-otimizado-rpi3b.py` continuam com a cópia própria dos
-cálculos (referência histórica, não são usados pelo serviço).
+`test_postura_logica.py` testa as 4 medidas (`4,23°`, `15,00%`, `10,24%`, `0,138`), invariância
+à escala, degradação segura sem segunda orelha/nariz, média móvel, contador T3 e saída do alerta
+com pontos sintéticos. `TesteIgualAoCodigoAntigo` garante retrocompatibilidade da base de ângulo
+e `a/b` contra a implementação original.
 
 ## Instalação no Raspberry Pi
 
@@ -212,14 +219,15 @@ Também dá pra rodar manual: `python postura_servico.py --video nome.mp4`
 
 `logs/postura_AAAA-MM-DD.csv`, uma linha por frame analisado:
 
-`data_hora, fonte, video, status, angulo, razao_pescoco, desvio_angulo, queda_razao_pct, baseline_angulo, baseline_razao, fps, status_exibido, contador, perdidos_seguidos, ruins_medidos, razao_cb`
+`data_hora, fonte, video, status, angulo, razao_pescoco, desvio_angulo, queda_razao_pct, baseline_angulo, baseline_razao, fps, status_exibido, contador, perdidos_seguidos, ruins_medidos, razao_cb, alta_cb_pct, altura_nariz, queda_nariz, baseline_cb, baseline_nariz`
 
 - `status`: o que **o quadro** mostrou: `CALIBRADO`, `CORRETA`, `ATENCAO`, `ALERTA` ou `SEM_USUARIO`
   (quadro sem os 3 pontos fica `SEM_USUARIO` mesmo quando conta como indício: dado honesto).
 - `status_exibido`: a decisão que foi pra tela (numa perda tolerada, continua `ATENCAO`/`ALERTA`).
 - `contador`, `perdidos_seguidos`, `ruins_medidos`: estado do contador de alerta (servem pra ajustar N e M).
-- `razao_cb` (T4): distância orelha-orelha ÷ largura dos ombros. **Só armazenada**, não decide
-  nada; vazia se a outra orelha não apareceu.
+- `razao_cb`, `alta_cb_pct`, `altura_nariz`, `queda_nariz`, `baseline_cb`, `baseline_nariz`:
+  as 2 novas medidas da regra de 4 medidas (suavizadas pela média móvel); vazias quando a outra
+  orelha ou o nariz não aparecem acima do limiar de confiança.
 - Se o arquivo do dia já existia com as colunas antigas, o serviço começa `postura_AAAA-MM-DD_v2.csv`
   em vez de misturar formatos.
 - `data_hora` em ISO **com fuso** (`2026-11-21T14:03:12.345-03:00`), o mesmo relógio do log de

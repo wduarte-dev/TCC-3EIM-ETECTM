@@ -24,7 +24,8 @@ def ler(caminho):
 
 class DetectorFalso:
     ultimas_confiancas = (0.9, 0.9, 0.9)
-    ultima_razao_cb = None
+    ultima_razao_cb = 0.45
+    ultima_altura_nariz = 0.55
     valido = True
 
     def detectar_metricas_postura(self, frame, limiar):
@@ -80,11 +81,17 @@ class TesteEventosDoServico(unittest.TestCase):
         with mock.patch("builtins.print"):
             return self.m._calibrar(CapFalsa(), "video", 2.0)    # vídeo: 5 s × 2 fps = 10 quadros
 
-    def test_calibracao_ok_vai_pros_eventos(self):
-        self.assertEqual(self.calibrar(True)[0], "ok")
+    def test_calibracao_ok_vai_pros_eventos_e_guarda_4_medidas(self):
+        res = self.calibrar(True)
+        self.assertEqual(res[0], "ok")
+        self.assertEqual(res[1], (5.0, 0.8, 0.45, 0.55))
         ok = [e for e in self.eventos() if e[1] == "calibracao_ok"]
         self.assertEqual(len(ok), 1)
         self.assertIn("angulo=5.00 razao=0.8000 validos=10/10", ok[0][2])
+        self.assertIn("cb=0.4500", ok[0][2])
+        self.assertIn("nariz=0.5500", ok[0][2])
+        self.assertEqual(self.m.estado["baseline_cb"], 0.45)
+        self.assertEqual(self.m.estado["baseline_nariz"], 0.55)
 
     def test_calibracao_falhou_diz_o_ponto(self):
         self.assertEqual(self.calibrar(False)[0], "falhou")
@@ -92,6 +99,18 @@ class TesteEventosDoServico(unittest.TestCase):
         self.assertEqual(len(falhou), 1)
         self.assertIn("validos=0/10", falhou[0][2])
         self.assertIn("fora da imagem", falhou[0][2])
+
+    def test_baseline_salva_e_carrega_4_medidas_e_formato_antigo(self):
+        arq = os.path.join(self.tmp.name, "baseline.json")
+        with mock.patch.object(ps, "ARQUIVO_BASELINE", arq), \
+                mock.patch.object(ps, "horario_do_boot", lambda: 100.0):
+            ps.salvar_baseline(25.0, 0.6, 0.42, 0.58)
+            self.assertEqual(ps.carregar_baseline_do_mesmo_boot(), (25.0, 0.6, 0.42, 0.58))
+            # Formato antigo (sem baseline_cb e baseline_nariz) continua abrindo sem quebrar
+            import json
+            with open(arq, "w", encoding="utf-8") as f:
+                json.dump({"baseline_angulo": 20.0, "baseline_razao": 0.5, "salvo_em": 200.0}, f)
+            self.assertEqual(ps.carregar_baseline_do_mesmo_boot(), (20.0, 0.5, None, None))
 
     def test_detalhe_sem_fps_fora_da_analise(self):
         self.assertEqual(ps.detalhe_estado("CALIBRANDO", 4.0), "CALIBRANDO")
@@ -135,7 +154,7 @@ class TesteRotacaoCSVQuadros(unittest.TestCase):
                     f.write("x\n")
             log = ps.LogCSV(pasta, versao="abc1234")
             log.registrar(data_hora=ps.agora_iso(), fonte="video", video="teste #2.mp4",
-                          status="CORRETA", angulo=1.23456)
+                          status="CORRETA", angulo=1.23456, alta_cb_pct=11.5, queda_nariz=0.142)
             log.fechar()
             nomes = sorted(os.listdir(pasta))
             self.assertEqual(nomes, sorted([f"postura_{hoje - timedelta(days=3)}.csv",
@@ -147,6 +166,7 @@ class TesteRotacaoCSVQuadros(unittest.TestCase):
             self.assertTrue(bruto[1].startswith("# versao_codigo=abc1234 processo=postura"))
             linha = ler(caminho)[0]
             self.assertEqual((linha["video"], linha["angulo"]), ("teste n.2.mp4", "1.235"))
+            self.assertEqual((linha["alta_cb_pct"], linha["queda_nariz"]), ("11.500", "0.142"))
             self.assertRegex(linha["data_hora"], r"T\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$")
 
     def test_teto_de_300_mb_do_grupo(self):

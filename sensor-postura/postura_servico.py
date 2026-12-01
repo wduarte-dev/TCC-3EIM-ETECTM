@@ -20,9 +20,9 @@ O que mudou em relação ao main-otimizado.py:
 - Grava cada MUDANÇA de estado e cada calibração em ~/tcc-logs/eventos_AAAA-MM-DD.csv.
 - Janela com o vídeo é OPCIONAL (--preview), pra debug via `ssh -X`.
 
-Os cálculos (ângulo, razão pescoço/ombros, limiares, média móvel e contador de
-alerta) são os MESMOS do main-otimizado.py e ficam em postura_logica.py
-(lógica pura, testada sem câmera). As otimizações do Pi 3B ficam aqui.
+Os cálculos das 4 medidas (ângulo, a/b, c/b, nariz, limiares, média móvel e
+contador de alerta) ficam em postura_logica.py (lógica pura, testada sem
+câmera). As otimizações do Pi 3B ficam aqui.
 
 Uso manual:
     python3 postura_servico.py                 # headless, câmera ao vivo
@@ -55,8 +55,9 @@ from postura_config import (
     listar_videos,
 )
 from postura_logica import (
-    AvaliadorPostura, metricas, calcular_baseline, pontos_visiveis, descrever_falta, PONTOS,
-    calcular_razao_cb,
+    AvaliadorPostura, metricas, calcular_baseline, media_amostras,
+    pontos_visiveis, descrever_falta, PONTOS,
+    calcular_razao_cb, calcular_altura_nariz,
     CORRETA, ATENCAO, ALERTA,
 )
 
@@ -79,6 +80,7 @@ def detalhe_estado(status, fps):
     return status
 
 # Índices das articulações no MoveNet (COCO format)
+NARIZ = 0
 ORELHA_ESQ, ORELHA_DIR = 3, 4
 OMBRO_ESQ, OMBRO_DIR = 5, 6
 
@@ -164,9 +166,10 @@ class DetectorPostura:
         # confiança dos 3 pontos no último quadro (orelha, ombro do lado da orelha, outro
         # ombro), mesmo quando o quadro não vale: é o que a tela de enquadramento mostra
         self.ultimas_confiancas = (0.0, 0.0, 0.0)
-        # T4: c/b (orelha-orelha ÷ ombros) do último quadro válido, só pro CSV; None se a
-        # outra orelha não apareceu
+        # c/b (orelha-orelha ÷ ombros) e altura relativa do nariz no último quadro válido;
+        # None se a outra orelha ou o nariz não apareceram acima do limiar
         self.ultima_razao_cb = None
+        self.ultima_altura_nariz = None
         # coleta/ (estudo de validação): os 17 pontos crus (y, x, conf normalizados) e o
         # letterbox do último quadro, pra gravar tudo sem rodar o modelo duas vezes.
         # Só leitura: a decisão do serviço não usa estes dois atributos.
@@ -177,6 +180,8 @@ class DetectorPostura:
         """
         Retorna (angulo_bruto, razao_pescoco, pontos) ou (None, None, None).
         Requer orelha esquerda + os DOIS ombros com confiança suficiente.
+        Também atualiza self.ultima_razao_cb (se outra orelha visível) e
+        self.ultima_altura_nariz (se nariz visível).
         """
         tamanho = self.tamanho_entrada
         entrada_img, escala, offset_x, offset_y = preprocessar_letterbox(frame, tamanho)
@@ -196,6 +201,7 @@ class DetectorPostura:
         self.ultimas_confiancas = (float(conf_orelha), float(conf_ombro_esq), float(conf_ombro_dir))
 
         self.ultima_razao_cb = None
+        self.ultima_altura_nariz = None
         if (conf_orelha <= limiar_confianca or conf_ombro_esq <= limiar_confianca
                 or conf_ombro_dir <= limiar_confianca):
             return None, None, None
@@ -205,14 +211,19 @@ class DetectorPostura:
         x_ombro_dir, y_ombro_dir = desnormalizar_keypoint(ombro_dir_x, ombro_dir_y, tamanho, escala, offset_x, offset_y)
 
         pontos = (x_orelha, y_orelha, x_ombro_esq, y_ombro_esq, x_ombro_dir, y_ombro_dir)
+        angulo_bruto, razao_pescoco = metricas(pontos)
+        if angulo_bruto is None:   # ombros coincidentes: sem escala, conta como sem detecção
+            return None, None, None
         orelha_d_y, orelha_d_x, conf_orelha_d = keypoints[ORELHA_DIR]
         if conf_orelha_d > limiar_confianca:
             x_orelha_d, y_orelha_d = desnormalizar_keypoint(orelha_d_x, orelha_d_y, tamanho, escala, offset_x, offset_y)
             self.ultima_razao_cb = calcular_razao_cb(x_orelha, y_orelha, x_orelha_d, y_orelha_d,
                                                      x_ombro_esq, y_ombro_esq, x_ombro_dir, y_ombro_dir)
-        angulo_bruto, razao_pescoco = metricas(pontos)
-        if angulo_bruto is None:   # ombros coincidentes: sem escala, conta como sem detecção
-            return None, None, None
+        nariz_y, nariz_x, conf_nariz = keypoints[NARIZ]
+        if conf_nariz > limiar_confianca:
+            x_nariz, y_nariz = desnormalizar_keypoint(nariz_x, nariz_y, tamanho, escala, offset_x, offset_y)
+            self.ultima_altura_nariz = calcular_altura_nariz(x_nariz, y_nariz,
+                                                             x_ombro_esq, y_ombro_esq, x_ombro_dir, y_ombro_dir)
         return angulo_bruto, razao_pescoco, pontos
 
 
@@ -259,8 +270,10 @@ class LogCSV:
         "data_hora", "fonte", "video", "status",
         "angulo", "razao_pescoco", "desvio_angulo", "queda_razao_pct",
         "baseline_angulo", "baseline_razao", "fps",
-        # T3/T4: decisão mostrada, estado do contador e c/b (só armazenada)
-        "status_exibido", "contador", "perdidos_seguidos", "ruins_medidos", "razao_cb",
+        # T3 + 4 medidas (ângulo, a/b, c/b, nariz)
+        "status_exibido", "contador", "perdidos_seguidos", "ruins_medidos",
+        "razao_cb", "alta_cb_pct", "altura_nariz", "queda_nariz",
+        "baseline_cb", "baseline_nariz",
     ]
 
     def __init__(self, pasta, versao=None):
@@ -348,10 +361,12 @@ def horario_do_boot():
     return None
 
 
-def salvar_baseline(baseline_angulo, baseline_razao):
+def salvar_baseline(baseline_angulo, baseline_razao, baseline_cb=None, baseline_nariz=None):
     dados = {
         "baseline_angulo": baseline_angulo,
         "baseline_razao": baseline_razao,
+        "baseline_cb": baseline_cb,
+        "baseline_nariz": baseline_nariz,
         "salvo_em": time.time(),
     }
     temporario = ARQUIVO_BASELINE + ".tmp"
@@ -365,9 +380,10 @@ def salvar_baseline(baseline_angulo, baseline_razao):
 
 def carregar_baseline_do_mesmo_boot():
     """
-    Devolve (angulo, razao) se a baseline salva for de DEPOIS do último boot,
+    Devolve (angulo, razao, cb, nariz) se a baseline salva for de DEPOIS do último boot,
     ou seja, o programa só reiniciou (travou, `postura reiniciar`...).
     Se o Pi acabou de ligar, devolve None: o usuário tem que recalibrar.
+    Arquivos antigos (só angulo e razao) carregam com cb=None, nariz=None.
     """
     boot = horario_do_boot()
     if boot is None or not os.path.isfile(ARQUIVO_BASELINE):
@@ -376,7 +392,14 @@ def carregar_baseline_do_mesmo_boot():
         with open(ARQUIVO_BASELINE, encoding="utf-8") as f:
             dados = json.load(f)
         if dados["salvo_em"] > boot:
-            return float(dados["baseline_angulo"]), float(dados["baseline_razao"])
+            cb = dados.get("baseline_cb")
+            nariz = dados.get("baseline_nariz")
+            return (
+                float(dados["baseline_angulo"]),
+                float(dados["baseline_razao"]),
+                float(cb) if cb is not None else None,
+                float(nariz) if nariz is not None else None,
+            )
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
@@ -413,7 +436,9 @@ class MonitorPostura:
         self.estado = {
             "fonte": "-", "video": None, "status": "INICIANDO", "texto": "Iniciando...",
             "desvio_angulo": None, "queda_razao_pct": None,
+            "alta_cb_pct": None, "queda_nariz": None,
             "baseline_angulo": None, "baseline_razao": None,
+            "baseline_cb": None, "baseline_nariz": None,
             "fps": 0.0, "atualizado": None,
             "pontos_visiveis": None,   # {orelha, ombro_orelha, outro_ombro: bool}; None = sem análise
             "inicio": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -548,7 +573,9 @@ class MonitorPostura:
         """Abre uma fonte (câmera ou vídeo), monitora e devolve a próxima fonte."""
         with self.lock:  # fonte nova: descarta medidas da anterior
             self.estado.update(baseline_angulo=None, baseline_razao=None,
-                               desvio_angulo=None, queda_razao_pct=None, fps=0.0)
+                               baseline_cb=None, baseline_nariz=None,
+                               desvio_angulo=None, queda_razao_pct=None,
+                               alta_cb_pct=None, queda_nariz=None, fps=0.0)
         if tipo == "live":
             resultado = self._esperar_camera()
             if isinstance(resultado, tuple):
@@ -611,7 +638,9 @@ class MonitorPostura:
         self.eventos.registrar(ORIGEM_POSTURA, "medicao_pausada", "")
         with self.lock:
             self.estado.update(fonte="live", video=None, baseline_angulo=None, baseline_razao=None,
-                               desvio_angulo=None, queda_razao_pct=None, fps=0.0)
+                               baseline_cb=None, baseline_nariz=None,
+                               desvio_angulo=None, queda_razao_pct=None,
+                               alta_cb_pct=None, queda_nariz=None, fps=0.0)
         while self.rodando:
             comando = self._pegar_comando()
             if comando and comando[0] in ("retomar", "recalibrar", "live", "video"):
@@ -629,7 +658,7 @@ class MonitorPostura:
         Ao vivo: contagem regressiva de CONTAGEM_CALIBRACAO s + DURACAO_CALIBRACAO s de coleta.
         Vídeo: usa os primeiros DURACAO_CALIBRACAO segundos DO VÍDEO (contados
         em frames, porque o Pi processa mais devagar que o tempo real).
-        Retorna ("ok", (b_ang, b_razao)) | ("falhou",) | ("fim",) | ("trocar", comando)
+        Retorna ("ok", (b_ang, b_razao, b_cb, b_nariz)) | ("falhou",) | ("fim",) | ("trocar", comando)
         """
         falhas = 0
 
@@ -665,7 +694,7 @@ class MonitorPostura:
                 ], pontos)
 
         # --- Passo 2: coleta de amostras ---
-        amostras_angulo, amostras_razao = [], []
+        amostras_angulo, amostras_razao, amostras_cb, amostras_nariz = [], [], [], []
         faltas = {nome: 0 for nome in PONTOS}   # em quantos quadros cada ponto não apareceu
         inicio = time.time()
         frames_lidos = 0
@@ -700,6 +729,12 @@ class MonitorPostura:
             if angulo_bruto is not None and razao_pescoco is not None:
                 amostras_angulo.append(angulo_bruto)
                 amostras_razao.append(razao_pescoco)
+                cb = getattr(self.detector, "ultima_razao_cb", None)
+                if cb is not None:
+                    amostras_cb.append(cb)
+                nariz = getattr(self.detector, "ultima_altura_nariz", None)
+                if nariz is not None:
+                    amostras_nariz.append(nariz)
                 if self.preview:
                     desenhar_pontos(frame, pontos)
 
@@ -734,28 +769,40 @@ class MonitorPostura:
             return ("falhou",)
 
         baseline_angulo, baseline_razao = baseline
+        baseline_cb = media_amostras(amostras_cb)
+        baseline_nariz = media_amostras(amostras_nariz)
 
         if tipo == "live":
-            salvar_baseline(baseline_angulo, baseline_razao)
+            salvar_baseline(baseline_angulo, baseline_razao, baseline_cb, baseline_nariz)
 
-        msg = f"Baseline calibrada: ângulo={baseline_angulo:.1f}°  razão_pescoço={baseline_razao:.3f}"
-        self.eventos.registrar(ORIGEM_POSTURA, "calibracao_ok",
-                               f"{tipo} angulo={baseline_angulo:.2f} razao={baseline_razao:.4f} "
-                               f"validos={len(amostras_angulo)}/{frames_lidos}")
+        partes_msg = [f"ângulo={baseline_angulo:.1f}°", f"a/b={baseline_razao:.3f}"]
+        partes_ev = [f"{tipo} angulo={baseline_angulo:.2f} razao={baseline_razao:.4f} "
+                     f"validos={len(amostras_angulo)}/{frames_lidos}"]
+        if baseline_cb is not None:
+            partes_msg.append(f"c/b={baseline_cb:.3f}")
+            partes_ev.append(f"cb={baseline_cb:.4f}")
+        if baseline_nariz is not None:
+            partes_msg.append(f"nariz={baseline_nariz:.3f}")
+            partes_ev.append(f"nariz={baseline_nariz:.4f}")
+        msg = "Baseline calibrada: " + "  ".join(partes_msg)
+        self.eventos.registrar(ORIGEM_POSTURA, "calibracao_ok", " ".join(partes_ev))
         with self.lock:
             fonte, video = self.estado["fonte"], self.estado["video"]
         self.mostrar_status(
             "CALIBRADO", msg, forcar=True,
             baseline_angulo=round(baseline_angulo, 2),
             baseline_razao=round(baseline_razao, 4),
+            baseline_cb=round(baseline_cb, 4) if baseline_cb is not None else None,
+            baseline_nariz=round(baseline_nariz, 4) if baseline_nariz is not None else None,
         )
         self._registrar_fim("calibracao", ok=True, msg=msg)
         self.log.registrar(
             data_hora=agora_iso(),
             fonte=fonte, video=video or "", status="CALIBRADO",
             baseline_angulo=baseline_angulo, baseline_razao=baseline_razao,
+            baseline_cb=baseline_cb, baseline_nariz=baseline_nariz,
         )
-        return ("ok", (baseline_angulo, baseline_razao))
+        return ("ok", (baseline_angulo, baseline_razao, baseline_cb, baseline_nariz))
 
     def _gravar(self, cap, segundos):
         """
@@ -837,6 +884,12 @@ class MonitorPostura:
         self.mostrar_status("GRAVACAO_OK", msg, forcar=True)
         self._registrar_fim("gravacao", ok=True, msg=msg, arquivo=nome)
 
+    @staticmethod
+    def _desembalar_baseline(baseline):
+        if len(baseline) == 2:
+            return baseline[0], baseline[1], None, None
+        return baseline[0], baseline[1], baseline[2], baseline[3]
+
     def _monitorar(self, cap, tipo, fps_video):
         """
         Laço de uma sessão. Estados:
@@ -847,17 +900,23 @@ class MonitorPostura:
         """
         baseline = None
         if tipo == "live" and self._baseline_guardada:
-            baseline = self._baseline_guardada
+            baseline = self._desembalar_baseline(self._baseline_guardada)
             with self.lock:
                 self.estado["baseline_angulo"] = round(baseline[0], 2)
                 self.estado["baseline_razao"] = round(baseline[1], 4)
+                self.estado["baseline_cb"] = round(baseline[2], 4) if baseline[2] is not None else None
+                self.estado["baseline_nariz"] = round(baseline[3], 4) if baseline[3] is not None else None
         self._baseline_guardada = None
 
         # vídeo calibra sozinho (com os primeiros segundos dele); ao vivo, só sob pedido
         precisa_calibrar = (tipo == "video") or self._recalibrar_pendente
         self._recalibrar_pendente = False
 
-        avaliador = AvaliadorPostura(*baseline) if baseline else None
+        if baseline:
+            b_ang, b_raz, b_cb, b_nar = baseline
+            avaliador = AvaliadorPostura(b_ang, b_raz, baseline_cb=b_cb, baseline_nariz=b_nar)
+        else:
+            avaliador = None
         falhas = 0
         fps = 0.0
         ultimo_frame_t = None
@@ -876,8 +935,10 @@ class MonitorPostura:
                         return ("live", None)
                     baseline = None  # ao vivo: volta a aguardar outro `postura recalibrar`
                     continue
-                baseline = resultado[1]
-                avaliador = AvaliadorPostura(*baseline)   # média móvel e contador do zero
+                baseline = self._desembalar_baseline(resultado[1])
+                b_ang, b_raz, b_cb, b_nar = baseline
+                # média móvel e contador do zero
+                avaliador = AvaliadorPostura(b_ang, b_raz, baseline_cb=b_cb, baseline_nariz=b_nar)
                 ultimo_frame_t = None
                 continue
 
@@ -910,7 +971,7 @@ class MonitorPostura:
                 time.sleep(0.1)  # sem inferência aqui: alivia a CPU enquanto espera
                 continue
 
-            baseline_angulo, baseline_razao = baseline
+            baseline_angulo, baseline_razao, baseline_cb, baseline_nariz = baseline
 
             frame = self._ler_frame(cap)
             if frame is None:
@@ -937,18 +998,26 @@ class MonitorPostura:
             if pontos is not None and self.preview:
                 desenhar_pontos(frame, pontos)
 
-            # Decisão (lógica pura, ver postura_logica.py)
-            resultado = avaliador.avaliar(pontos)
+            # Decisão (lógica pura das 4 medidas, ver postura_logica.py)
+            cb_quadro = getattr(self.detector, "ultima_razao_cb", None) if pontos is not None else None
+            nariz_quadro = getattr(self.detector, "ultima_altura_nariz", None) if pontos is not None else None
+            resultado = avaliador.avaliar(pontos, razao_cb=cb_quadro, altura_nariz=nariz_quadro)
             status = resultado.status_exibido      # tela/socket: a decisão (T3)
             angulo, razao = resultado.angulo, resultado.razao
             desvio_angulo, queda_razao = resultado.desvio_angulo, resultado.queda_razao
+            alta_cb, queda_nariz = resultado.alta_cb, resultado.queda_nariz
             if status == "SEM_USUARIO":
                 status_texto, cor_alerta = "Procurando usuario...", (255, 255, 255)
             else:
                 if desvio_angulo is None:   # perda tolerada no meio de uma sequência ruim
                     medidas = "(sem pontos neste quadro)"
                 else:
-                    medidas = f"(ang {int(desvio_angulo)}° / queda {queda_razao * 100:.0f}%)"
+                    partes = [f"ang {desvio_angulo:.1f}°", f"a/b {queda_razao * 100:.0f}%"]
+                    if alta_cb is not None:
+                        partes.append(f"c/b {alta_cb * 100:+.0f}%")
+                    if queda_nariz is not None:
+                        partes.append(f"nariz {queda_nariz:+.2f}")
+                    medidas = "(" + " / ".join(partes) + ")"
                 status_texto, cor_alerta = {
                     ALERTA: (f"ALERTA: POSTURA INCORRETA {medidas}", (0, 0, 255)),
                     ATENCAO: (f"ATENCAO... {medidas}", (0, 255, 255)),
@@ -956,10 +1025,13 @@ class MonitorPostura:
                 }[status]
 
             queda_pct = queda_razao * 100 if queda_razao is not None else None
+            alta_cb_pct = alta_cb * 100 if alta_cb is not None else None
             self.mostrar_status(
                 status, f"{status_texto} | {fps:.1f} fps",
                 desvio_angulo=round(desvio_angulo, 1) if desvio_angulo is not None else None,
                 queda_razao_pct=round(queda_pct, 1) if queda_pct is not None else None,
+                alta_cb_pct=round(alta_cb_pct, 1) if alta_cb_pct is not None else None,
+                queda_nariz=round(queda_nariz, 3) if queda_nariz is not None else None,
                 fps=round(fps, 1), pontos_visiveis=self._visiveis(),
             )
 
@@ -975,7 +1047,9 @@ class MonitorPostura:
                 fps=fps,
                 status_exibido=status, contador=avaliador.contador,
                 perdidos_seguidos=avaliador.perdidos, ruins_medidos=avaliador.medidos,
-                razao_cb=self.detector.ultima_razao_cb if pontos is not None else None,
+                razao_cb=resultado.razao_cb, alta_cb_pct=alta_cb_pct,
+                altura_nariz=resultado.altura_nariz, queda_nariz=queda_nariz,
+                baseline_cb=baseline_cb, baseline_nariz=baseline_nariz,
             )
 
             self._mostrar_preview(frame, [(status_texto, cor_alerta)], pontos)

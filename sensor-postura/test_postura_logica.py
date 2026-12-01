@@ -12,7 +12,8 @@ from collections import deque
 
 import postura_logica as pl
 from postura_config import (
-    LIMIAR_DESVIO_ANGULO, LIMIAR_QUEDA_RAZAO, HISTORICO_TAMANHO, FRAMES_PARA_ALERTA,
+    LIMIAR_DESVIO_ANGULO, LIMIAR_QUEDA_RAZAO, LIMIAR_ALTA_CB, LIMIAR_QUEDA_NARIZ,
+    HISTORICO_TAMANHO, FRAMES_PARA_ALERTA,
     PERDAS_TOLERADAS, MINIMO_RUINS_MEDIDOS, QUADROS_PARA_SAIR_ALERTA,
 )
 
@@ -319,6 +320,101 @@ class TesteIgualAoCodigoAntigo(unittest.TestCase):
             sequencia = [(tombado(sorteio.uniform(0, 25)) if sorteio.random() < 0.5 else caido(sorteio.uniform(0.75, 1.0)))
                          for _ in range(300)]
             self._comparar(sequencia, BASE)
+
+
+class TesteQuatroMedidas(unittest.TestCase):
+    """Regra das 4 medidas calibradas no estudo (n=35): 4,23° / 15,00% / 10,24% / 0,138."""
+
+    def test_valores_dos_limiares_vigentes(self):
+        self.assertAlmostEqual(LIMIAR_DESVIO_ANGULO, 4.23)
+        self.assertAlmostEqual(LIMIAR_QUEDA_RAZAO, 0.15)
+        self.assertAlmostEqual(LIMIAR_ALTA_CB, 0.1024)
+        self.assertAlmostEqual(LIMIAR_QUEDA_NARIZ, 0.138)
+
+    def test_calculo_razao_cb_e_invariancia_escala(self):
+        # ombros 200 px (300,200)-(100,200); orelhas 100 px (250,120)-(150,120) → c/b = 0.5
+        cb = pl.calcular_razao_cb(250, 120, 150, 120, 300, 200, 100, 200)
+        self.assertAlmostEqual(cb, 0.5)
+        cb_dobro = pl.calcular_razao_cb(500, 240, 300, 240, 600, 400, 200, 400)
+        self.assertAlmostEqual(cb_dobro, 0.5)
+        self.assertIsNone(pl.calcular_razao_cb(250, 120, 150, 120, 300, 200, 300, 200))
+
+    def test_calculo_altura_nariz_e_invariancia_escala(self):
+        # ombros y médio = 200, b = 200; nariz em y = 100 → n = (200 - 100)/200 = 0.5
+        n = pl.calcular_altura_nariz(200, 100, 300, 200, 100, 200)
+        self.assertAlmostEqual(n, 0.5)
+        # dobra tudo: distância à câmera cancela
+        n_dobro = pl.calcular_altura_nariz(400, 200, 600, 400, 200, 400)
+        self.assertAlmostEqual(n_dobro, 0.5)
+        # ombros inclinados: usa média de y_ombro_esq e y_ombro_dir
+        n_incl = pl.calcular_altura_nariz(200, 110, 300, 190, 100, 210)
+        b_incl = math.hypot(200, 20)
+        self.assertAlmostEqual(n_incl, (200 - 110) / b_incl)
+        # nariz abaixo dos ombros → n negativo
+        self.assertLess(pl.calcular_altura_nariz(200, 240, 300, 200, 100, 200), 0.0)
+        self.assertIsNone(pl.calcular_altura_nariz(200, 100, 300, 200, 300, 200))
+
+    def test_limiares_estritos_das_4_medidas(self):
+        self.assertFalse(pl.postura_ruim(0.0, 0.0, alta_cb=LIMIAR_ALTA_CB, queda_nariz=0.0))
+        self.assertTrue(pl.postura_ruim(0.0, 0.0, alta_cb=LIMIAR_ALTA_CB + 1e-4, queda_nariz=0.0))
+        self.assertFalse(pl.postura_ruim(0.0, 0.0, alta_cb=0.0, queda_nariz=LIMIAR_QUEDA_NARIZ))
+        self.assertTrue(pl.postura_ruim(0.0, 0.0, alta_cb=0.0, queda_nariz=LIMIAR_QUEDA_NARIZ + 1e-4))
+
+    def test_direcao_cb_e_nariz(self):
+        # c/b caindo (negativo) não alerta; nariz subindo (queda negativa) não alerta
+        self.assertFalse(pl.postura_ruim(0.0, 0.0, alta_cb=-0.30, queda_nariz=-0.30))
+
+    def test_cb_sozinho_dispara_alerta_no_avaliador(self):
+        # Ângulo e a/b perfeitos (RETO), apenas c/b subindo +15% (> 10,24%)
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60)
+        for _ in range(FRAMES_PARA_ALERTA + 1):
+            r = av.avaliar(RETO, razao_cb=0.575, altura_nariz=0.60)
+        self.assertEqual(r.status, pl.ALERTA)
+        self.assertAlmostEqual(r.alta_cb, 0.15)
+        self.assertAlmostEqual(r.queda_nariz, 0.0)
+
+    def test_nariz_sozinho_dispara_alerta_no_avaliador(self):
+        # Ângulo, a/b e c/b perfeitos, apenas nariz caindo 0,15 (> 0,138)
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60)
+        for _ in range(FRAMES_PARA_ALERTA + 1):
+            r = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.45)
+        self.assertEqual(r.status, pl.ALERTA)
+        self.assertAlmostEqual(r.queda_nariz, 0.15)
+        self.assertAlmostEqual(r.alta_cb, 0.0)
+
+    def test_degradacao_segura_sem_cb_ou_sem_nariz(self):
+        # Sem baseline de c/b e nariz: não quebra e ignora as medidas sem baseline
+        av = pl.AvaliadorPostura(*BASE)
+        r = av.avaliar(RETO, razao_cb=0.90, altura_nariz=0.10)
+        self.assertEqual(r.status, pl.CORRETA)
+        self.assertIsNone(r.alta_cb)
+        self.assertIsNone(r.queda_nariz)
+
+        # Com baseline de c/b e nariz, mas quadro sem outra orelha/nariz: avalia só ângulo e a/b
+        av2 = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60, historico=1)
+        r2 = av2.avaliar(RETO, razao_cb=None, altura_nariz=None)
+        self.assertEqual(r2.status, pl.CORRETA)
+        self.assertIsNone(r2.razao_cb)
+        self.assertIsNone(r2.altura_nariz)
+        r3 = av2.avaliar(tombado(5.0), razao_cb=None, altura_nariz=None)   # 5° > 4,23°
+        self.assertEqual(r3.status, pl.ATENCAO)
+
+    def test_media_movel_de_cb_e_nariz_limpa_quando_ponto_some(self):
+        av = pl.AvaliadorPostura(*BASE, baseline_cb=0.50, baseline_nariz=0.60, historico=3)
+        av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+        av.avaliar(RETO, razao_cb=0.60, altura_nariz=0.50)
+        r = av.avaliar(RETO, razao_cb=0.70, altura_nariz=0.40)
+        self.assertAlmostEqual(r.razao_cb, 0.60)
+        self.assertAlmostEqual(r.altura_nariz, 0.50)
+        # Sumiu c/b e nariz neste quadro → limpa histórico deles
+        av.avaliar(RETO, razao_cb=None, altura_nariz=None)
+        r2 = av.avaliar(RETO, razao_cb=0.50, altura_nariz=0.60)
+        self.assertAlmostEqual(r2.razao_cb, 0.50)
+        self.assertAlmostEqual(r2.altura_nariz, 0.60)
+
+    def test_media_amostras(self):
+        self.assertIsNone(pl.media_amostras([0.5] * 4))
+        self.assertAlmostEqual(pl.media_amostras([0.4, 0.5, 0.6, 0.5, 0.5]), 0.5)
 
 
 if __name__ == "__main__":

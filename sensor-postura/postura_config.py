@@ -42,10 +42,18 @@ else:
 INDICE_CAMERA = 0
 LARGURA, ALTURA = 640, 480
 
-# --- Lógica de postura (mesmos valores do main-otimizado.py) ---
+# --- Lógica de postura (4 medidas calibradas no estudo com n=35, Juntas) ---
+# Antes (12° / 12%): limiares provisórios baseados em 1 pessoa (~49% de detecção no estudo).
+# Agora: 4 medidas relativas à baseline individual (OR lógico por quadro):
+#   - Ângulo θ: |θ - θ0| > 4,23°          (inclinação lateral)
+#   - Razão a/b: queda > 15,00%           (encurtamento aparente do pescoço; só queda)
+#   - Razão c/b: alta > 10,24%            (aproximação do rosto / projeção da cabeça; só alta)
+#   - Nariz n:   n0 - n > 0,138 (13,80% b) (queda vertical do nariz; cabeça baixa)
 LIMIAR_CONFIANCA = 0.4        # Confiança mínima dos keypoints para considerar válidos
-LIMIAR_DESVIO_ANGULO = 12.0   # Graus de desvio lateral tolerados em relação à baseline
-LIMIAR_QUEDA_RAZAO = 0.12     # Queda tolerada na razão pescoço/ombros (0.12 = 12%)
+LIMIAR_DESVIO_ANGULO = 4.23   # Graus de desvio lateral tolerados em relação à baseline
+LIMIAR_QUEDA_RAZAO = 0.15     # Queda relativa tolerada na razão a/b (0.15 = 15,00%)
+LIMIAR_ALTA_CB = 0.1024       # Alta relativa tolerada na razão c/b (0.1024 = 10,24%)
+LIMIAR_QUEDA_NARIZ = 0.138    # Queda tolerada na altura relativa do nariz (0.138 = 13,80% de b)
 DURACAO_CALIBRACAO = 5        # segundos coletando amostras da postura correta
 HISTORICO_TAMANHO = 5         # tamanho da média móvel
 # ALERTA quando o contador de postura ruim PASSA disso (61º quadro). VALOR PROVISÓRIO (20/11):

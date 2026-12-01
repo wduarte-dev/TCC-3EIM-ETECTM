@@ -159,8 +159,5 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# baseline pessoal da voz: gerada na calibração (B1), não versionar
-sensor-voz/baseline_voz.json
-
 # dados da coleta do estudo (pontos + metadados de participantes): não versionar
 coleta/dados/

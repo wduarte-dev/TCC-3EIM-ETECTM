@@ -41,7 +41,7 @@ fi
 
 if [ -z "$PY" ] || ! testar_python "$PY"; then
     echo "Não achei um Python com cv2 + tflite instalados."
-    echo "Descubra qual Python roda o main-otimizado.py e passe ele:  bash instalar.sh /caminho/do/python"
+    echo "Descubra qual Python roda o postura_servico.py e passe ele:  bash instalar.sh /caminho/do/python"
     exit 1
 fi
 echo "Python: $PY"

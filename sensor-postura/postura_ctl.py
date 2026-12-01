@@ -108,7 +108,12 @@ def cmd_status():
     print(f"Fonte:       {fonte}")
     print(f"Status:      {estado['texto']}")
     if estado.get("baseline_angulo") is not None:
-        print(f"Baseline:    ângulo {estado['baseline_angulo']}° | razão {estado['baseline_razao']}")
+        partes = [f"ângulo {estado['baseline_angulo']}°", f"a/b {estado['baseline_razao']}"]
+        if estado.get("baseline_cb") is not None:
+            partes.append(f"c/b {estado['baseline_cb']}")
+        if estado.get("baseline_nariz") is not None:
+            partes.append(f"nariz {estado['baseline_nariz']}")
+        print("Baseline:    " + " | ".join(partes))
     visiveis = estado.get("pontos_visiveis")
     if visiveis:
         nomes = {"orelha": "orelha", "ombro_orelha": "ombro (lado da orelha)", "outro_ombro": "outro ombro"}
