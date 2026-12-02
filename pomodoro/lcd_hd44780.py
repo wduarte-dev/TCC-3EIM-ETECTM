@@ -46,7 +46,9 @@ class LCD4Bits:
 
     # ------------------------------------------------------------ baixo nível --
     def _pulso(self):
-        self._e.on()               # largura mínima 450 ns: a própria chamada já demora mais
+        time.sleep(1e-6)           # dados estáveis antes de subir o E (setup 60 ns)
+        self._e.on()               # largura mínima 450 ns
+        time.sleep(1e-6)
         self._e.off()              # grava aqui (descida)
         time.sleep(_ESPERA_COMANDO_S)
 
@@ -76,6 +78,21 @@ class LCD4Bits:
             time.sleep(espera)
         self._nibble(0x2)                      # agora em 4 bits
         for c in (_FUNCAO_4BITS_2LINHAS, _TELA_DESLIGADA, _LIMPAR, _MODO_ENTRADA, _TELA_LIGADA):
+            self.comando(c)
+
+    def ressincronizar(self):
+        """
+        Refaz a sincronia do modo 4 bits SEM limpar a tela (não pisca). Sem busy flag,
+        um pulso perdido (CPU no talo, ruído no fio) deixa o LCD meio byte fora de fase
+        e tudo sai bugado até alguém reiniciar; 0x3 três vezes + 0x2 volta ao certo de
+        qualquer estado (datasheet, Figura 24). Quem chama reescreve CGRAM e linhas.
+        """
+        self._rs.off()
+        for espera in (4.5e-3, 4.5e-3, 150e-6):
+            self._nibble(0x3)
+            time.sleep(espera)
+        self._nibble(0x2)
+        for c in (_FUNCAO_4BITS_2LINHAS, _MODO_ENTRADA, _TELA_LIGADA):
             self.comando(c)
 
     # ------------------------------------------------------------- alto nível --

@@ -322,6 +322,11 @@ class DisplayLCD:
                              LCD_GPIO_D6, LCD_GPIO_D7, COLS, LCD_LINHAS)
         self._cgram = [None] * VAGAS_CGRAM               # o que está gravado em cada vaga
         self._ultimas = [None] * LCD_LINHAS
+        self._ultima_ressync = time.monotonic()
+
+    # A cada RESSYNC_S: ressincroniza o modo 4 bits e reescreve tudo. Se algum pulso se
+    # perdeu, o lixo na tela dura no máximo isso (antes ficava até reiniciar).
+    RESSYNC_S = 2.0
 
     def _vagas(self, glifos):
         """Glifo → vaga 0..7. Reaproveita o que já está gravado; grava só o novo."""
@@ -336,6 +341,12 @@ class DisplayLCD:
         return mapa
 
     def mostrar(self, quadro):
+        agora = time.monotonic()
+        if agora - self._ultima_ressync >= self.RESSYNC_S:
+            self._ultima_ressync = agora
+            self._lcd.ressincronizar()
+            self._cgram = [None] * VAGAS_CGRAM           # força regravar desenhos e linhas
+            self._ultimas = [None] * LCD_LINHAS
         slots = self._vagas(quadro.glifos())
         for n, linha in enumerate(quadro.linhas):
             codigos = bytes(_codigo(c, slots) for c in linha)

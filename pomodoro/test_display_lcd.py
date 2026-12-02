@@ -35,6 +35,9 @@ class FakeCGRAM:
     def escrever(self, codigos):
         self.escritos.append(("txt", codigos))
 
+    def ressincronizar(self):
+        self.escritos.append(("ressync", None))
+
 
 class TestQuadro(unittest.TestCase):
     def checar(self, q):
@@ -147,6 +150,7 @@ class TestBackend(unittest.TestCase):
         tela._lcd = FakeCGRAM()
         tela._cgram = [None] * 8
         tela._ultimas = [None] * 2
+        tela._ultima_ressync = L.time.monotonic()
         p = Pomodoro(PRESET)
         p.botao(LONGO)
         p.botao(CURTO)
@@ -158,6 +162,11 @@ class TestBackend(unittest.TestCase):
         tela.mostrar(q)                                       # igual: não escreve nada
         self.assertEqual(len(tela._lcd.gravados), 3)
         self.assertEqual(len(tela._lcd.escritos), n)
+        # passou RESSYNC_S: ressincroniza e reescreve tudo (corrige tela bugada)
+        tela._ultima_ressync -= L.DisplayLCD.RESSYNC_S
+        tela.mostrar(q)
+        self.assertIn(("ressync", None), tela._lcd.escritos[n:])
+        self.assertEqual(len(tela._lcd.gravados), 6)
 
 
 class PinoFalso:
